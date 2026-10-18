@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 
 // A struct is Rust's way of grouping data.
 // `derive` auto-generates code: Serialize = struct -> JSON, Clone = allows .clone()
-#[derive(Serialize, Clone)]
+// Deserialize is added too, so we can read todos back from the JSON file
+#[derive(Serialize, Deserialize, Clone)]
 struct Todo {
     id: u32,
     text: String,
@@ -32,9 +33,34 @@ struct AppData {
 }
 type Shared = Arc<Mutex<AppData>>;
 
+const DATA_FILE: &str = "todos.json";
+
+// Read todos from disk. If the file is missing or broken, start with an empty list.
+fn load_data() -> AppData {
+    let todos: Vec<Todo> = std::fs::read_to_string(DATA_FILE)
+        .ok() // Result -> Option: we don't care *why* it failed, just that it did
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    // Continue numbering after the highest id we already have
+    let next_id = todos.iter().map(|t| t.id).max().unwrap_or(0);
+    AppData { todos, next_id }
+}
+
+// Write todos to disk. `&AppData` = we only borrow it, we don't take ownership.
+fn save_data(data: &AppData) {
+    match serde_json::to_string_pretty(&data.todos) {
+        Ok(json) => {
+            if let Err(e) = std::fs::write(DATA_FILE, json) {
+                eprintln!("Could not save {DATA_FILE}: {e}");
+            }
+        }
+        Err(e) => eprintln!("Could not serialize todos: {e}"),
+    }
+}
+
 #[tokio::main] // turns main into an async function that tokio can run
 async fn main() {
-    let state: Shared = Arc::new(Mutex::new(AppData::default()));
+    let state: Shared = Arc::new(Mutex::new(load_data()));
 
     // The router maps URL + HTTP method -> handler function
     let app = Router::new()
@@ -87,6 +113,7 @@ async fn add_todo(
         done: false,
     };
     data.todos.push(todo.clone());
+    save_data(&data);
     Ok(Json(todo))
 }
 
@@ -100,7 +127,9 @@ async fn edit_todo(
     match data.todos.iter_mut().find(|t| t.id == id) {
         Some(todo) => {
             todo.text = text;
-            Ok(Json(todo.clone()))
+            let updated = todo.clone();
+            save_data(&data);
+            Ok(Json(updated))
         }
         None => Err((StatusCode::NOT_FOUND, "Todo not found".to_string())),
     }
@@ -112,6 +141,7 @@ async fn toggle_todo(State(state): State<Shared>, Path(id): Path<u32>) -> Status
     match data.todos.iter_mut().find(|t| t.id == id) {
         Some(todo) => {
             todo.done = !todo.done;
+            save_data(&data);
             StatusCode::OK
         }
         None => StatusCode::NOT_FOUND,
@@ -121,5 +151,6 @@ async fn toggle_todo(State(state): State<Shared>, Path(id): Path<u32>) -> Status
 async fn delete_todo(State(state): State<Shared>, Path(id): Path<u32>) -> StatusCode {
     let mut data = state.lock().unwrap();
     data.todos.retain(|t| t.id != id);
+    save_data(&data);
     StatusCode::OK
 }

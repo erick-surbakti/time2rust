@@ -1,0 +1,12 @@
+# Rust build output
+/target
+
+# Runtime data
+todos.json
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
